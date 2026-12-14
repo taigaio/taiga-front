@@ -28,10 +28,20 @@ class CommentController
         if event.keyCode == 27
             @.onEditMode({commentId: @.comment.id})
 
-    canEditDeleteComment: () ->
-        if @currentUserService.getUser()
-            @.user = @currentUserService.getUser()
-            return @.user.get('id') == @.comment.user.pk || @permissionService.check('modify_project')
+    isAuthorOrAdmin: () ->
+        user = @currentUserService.getUser()
+        return !!user && (@project.i_am_admin || user.get('id') == @comment.user.pk)
+
+    canEditComment: () ->
+        return @isAuthorOrAdmin() && @permissionService.check("comment_#{@name}")
+
+    canViewVersions: () ->
+        return @isAuthorOrAdmin() && (@project.i_am_member || @project.i_am_admin)
+
+    canRestoreComment: () ->
+        user = @currentUserService.getUser()
+        return false unless user && @permissionService.check("comment_#{@name}")
+        return @project.i_am_admin || (@project.i_am_member && user.get('id') == @comment.delete_comment_user?.pk)
 
     saveComment: (text, cb) ->
         @.onEditComment({commentId: @.comment.id, commentData: text, callback: cb})

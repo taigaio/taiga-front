@@ -20,6 +20,7 @@
                     span {{vm.comment.edit_comment_date | momentFormat:'DD MMM YYYY HH:mm'}}
                     span.separator -
                     a.comment-history(
+                        ng-if="vm.canViewVersions()"
                         href=""
                         title="{{'COMMENTS.SHOW_HISTORY' | translate}}"
                         ng-click="vm.displayCommentHistory()"
@@ -37,18 +38,17 @@
             )
                 tg-comment-edit-wysiwyg.edit-comment
 
-        .comment-options(ng-if="vm.canEditDeleteComment() && !vm.editMode")
+        .comment-options(ng-if="vm.canEditComment() && !vm.editMode")
             tg-svg.comment-option(
                 svg-icon="icon-edit"
                 svg-title-translate="COMMON.EDIT"
                 ng-click="vm.onEditMode({commentId: vm.comment.id})"
-                ng-if="!vm.editMode"
             )
             tg-svg.comment-option(
                 svg-icon="icon-trash"
                 svg-title-translate="COMMON.DELETE"
                 ng-click="vm.onDeleteComment({commentId: vm.comment.id})"
-                ng-if="!vm.editMode"
+                ng-if="vm.project.i_am_member || vm.project.i_am_admin"
                 tg-loading="vm.deleting == vm.comment.id"
             )
 
@@ -84,6 +84,7 @@
                 svg-title-translate="COMMENTS.HIDE_DELETED"
             )
         a.restore-comment(
+            ng-if="vm.canRestoreComment()"
             href=""
             title="{{'COMMENTS.RESTORE' | translate}}"
             ng-click="vm.onRestoreDeletedComment({commentId: vm.comment.id})"

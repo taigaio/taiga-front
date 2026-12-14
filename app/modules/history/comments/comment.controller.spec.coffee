@@ -77,42 +77,37 @@ describe "CommentController", ->
 
         expect(commentsCtrl.onEditMode).have.been.called
 
-    it "can Edit Comment", () ->
-        commentsCtrl = controller "CommentCtrl"
+    describe "comment permissions", ->
+        ctrl = null
 
-        commentsCtrl.user = Immutable.fromJS({
-            id: 7
-        })
+        beforeEach ->
+            ctrl = controller "CommentCtrl"
+            ctrl.name = "us"
+            ctrl.project = {i_am_member: true, i_am_admin: false}
+            ctrl.comment = {user: {pk: 7}, delete_comment_user: {pk: 8}}
+            mocks.tgCurrentUserService.getUser.returns(Immutable.fromJS({id: 7}))
+            mocks.tgCheckPermissionsService.check.withArgs("comment_us").returns(true)
 
-        mocks.tgCurrentUserService.getUser.returns(commentsCtrl.user)
+        it "allows an author to edit but only the deleter to restore", ->
+            expect(ctrl.canEditComment()).to.be.true
+            expect(ctrl.canRestoreComment()).to.be.false
+            ctrl.comment.delete_comment_user.pk = 7
+            expect(ctrl.canRestoreComment()).to.be.true
 
-        commentsCtrl.comment = {
-            user: {
-                pk: 7
-            }
-        }
+        it "keeps versions available to a read-only member who wrote the comment", ->
+            mocks.tgCheckPermissionsService.check.withArgs("comment_us").returns(false)
+            expect(ctrl.canEditComment()).to.be.false
+            expect(ctrl.canViewVersions()).to.be.true
 
-        mocks.tgCheckPermissionsService.check.withArgs('modify_project').returns(true)
+        it "allows an external author to edit without access to versions", ->
+            ctrl.project.i_am_member = false
+            expect(ctrl.canEditComment()).to.be.true
+            expect(ctrl.canViewVersions()).to.be.false
 
-        canEdit = commentsCtrl.canEditDeleteComment()
-        expect(canEdit).to.be.true
-
-    it "cannot Edit Comment", () ->
-        commentsCtrl = controller "CommentCtrl"
-
-        commentsCtrl.user = Immutable.fromJS({
-            id: 8
-        })
-
-        mocks.tgCurrentUserService.getUser.returns(commentsCtrl.user)
-
-        commentsCtrl.comment = {
-            user: {
-                pk: 7
-            }
-        }
-
-        mocks.tgCheckPermissionsService.check.withArgs('modify_project').returns(false)
-
-        canEdit = commentsCtrl.canEditDeleteComment()
-        expect(canEdit).to.be.false
+        it "allows only admins to manage another author's comment", ->
+            ctrl.comment.user.pk = 9
+            expect(ctrl.canEditComment()).to.be.false
+            ctrl.project.i_am_admin = true
+            expect(ctrl.canEditComment()).to.be.true
+            expect(ctrl.canRestoreComment()).to.be.true
+            expect(ctrl.canViewVersions()).to.be.true
