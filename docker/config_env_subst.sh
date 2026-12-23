@@ -64,4 +64,10 @@ if [ ! -f "$FILE" ]; then
              > /usr/share/nginx/html/conf.json
 fi
 
+# Listen on IPv6 too where the kernel offers it
+NGINX_CONF=/etc/nginx/conf.d/default.conf
+if [ -e /proc/net/if_inet6 ] && [ -w "$NGINX_CONF" ] && ! grep -qF "listen [::]:80" "$NGINX_CONF"; then
+    sed -i 's/^\( *\)listen 80 default_server;/&\n\1listen [::]:80 default_server;/' "$NGINX_CONF"
+fi
+
 sed -i 's;<base href="/">;<base href="'"${TAIGA_SUBPATH}/"'">;g' /usr/share/nginx/html/index.html
