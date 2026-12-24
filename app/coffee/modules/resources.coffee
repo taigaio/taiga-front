@@ -14,6 +14,7 @@ urls = {
     # Auth
     "auth": "/auth"
     "auth-register": "/auth/register"
+    "auth-resend-registration": "/auth/resend_registration"
     "invitations": "/invitations"
     "refresh": "/auth/refresh"
 
