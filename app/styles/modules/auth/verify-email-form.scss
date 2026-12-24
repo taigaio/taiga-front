@@ -1,0 +1,67 @@
+.verify-email-form.verification-help {
+    color: $color-black900;
+    line-height: 1.5;
+    margin: 1.5rem auto;
+    max-width: calc(100vw - 2rem);
+    text-align: center;
+    h2 {
+        @include font-size(xlarge);
+        margin-bottom: .75rem;
+    }
+    p {
+        color: $color-black600;
+    }
+    .pending-address {
+        color: $color-black900;
+        display: block;
+        overflow-wrap: anywhere;
+    }
+    .spam-hint,
+    .resend-wait,
+    .verification-login {
+        @include font-size(small);
+    }
+    .resend-prompt,
+    .resend-registration-form,
+    .verification-login {
+        margin-top: 1.5rem;
+    }
+    .resend-prompt p {
+        margin-bottom: 0;
+    }
+    a,
+    .resend-link {
+        color: darken($color-link-primary, 8%);
+        text-decoration: underline;
+        &:hover {
+            color: $color-black900;
+        }
+    }
+    .resend-link {
+        background: none;
+        border: 0;
+        cursor: pointer;
+        padding: .5rem;
+    }
+    label {
+        @include font-size(small);
+        display: block;
+        margin-bottom: .375rem;
+        text-align: left;
+    }
+    .btn-big {
+        margin-top: 1rem;
+        width: 100%;
+    }
+    .resend-message,
+    .resend-error {
+        color: $color-black900;
+        padding: .75rem 1rem;
+    }
+    .resend-message {
+        background: $color-solid-green;
+    }
+    .resend-error {
+        background: $color-solid-red;
+    }
+}
