@@ -5,29 +5,118 @@
 //-
 //- Copyright (c) 2021-present Kaleidos INC
 
-div.verify-email-form(tg-verify-email)
-    p
-        strong(translate="VERIFY_EMAIL_FORM.TITLE")
-    p
-        span(translate="VERIFY_EMAIL_FORM.SUBTITLE")
+div.verify-email-form(
+    tg-verify-email
+    ng-class="{'verification-help': waitingForVerification || verificationInvalid}"
+)
+    div(ng-show="waitingForVerification || verificationInvalid")
+        div(ng-if="waitingForVerification")
+            h2(translate="VERIFY_EMAIL_FORM.WAIT_TITLE")
+            p(ng-if="!pendingEmail", translate="VERIFY_EMAIL_FORM.WAIT_SUBTITLE")
+            p(ng-if="pendingEmail")
+                span(translate="VERIFY_EMAIL_FORM.WAIT_ADDRESS")
+                strong.pending-address(ng-bind="pendingEmail")
+            p.spam-hint(translate="VERIFY_EMAIL_FORM.SPAM_HINT")
+        div(ng-if="verificationInvalid", role="alert")
+            h2(translate="VERIFY_EMAIL_FORM.ERROR_INVALID_TITLE")
+            p(translate="VERIFY_EMAIL_FORM.ERROR_INVALID")
 
-    form
-        fieldset
-            input(
-                type="hidden"
-                name="email_token"
-                ng-model="data.email_token"
-                data-required="true"
-                placeholder="{{'VERIFY_EMAIL_FORM.PLACEHOLDER_INPUT_TOKEN' | translate}}"
+        div.resend-prompt(ng-if="waitingForVerification && pendingEmail && !resend.waitSeconds")
+            p(translate="VERIFY_EMAIL_FORM.RESEND_TITLE")
+            button.resend-link(
+                type="button"
+                ng-disabled="resend.submitting"
+                ng-click="requestResend()"
+                translate="VERIFY_EMAIL_FORM.RESEND_ACTION"
             )
 
-            a.ng-submit-form.btn-big(
-                href=""
-                title="{{'VERIFY_EMAIL_FORM.ACTION_VERIFY_EMAIL' | translate}}"
-                translate="VERIFY_EMAIL_FORM.ACTION_VERIFY_EMAIL"
+        form.resend-registration-form(
+            ng-show="verificationInvalid || (waitingForVerification && !pendingEmail)"
+        )
+            fieldset(ng-hide="resend.accepted && resend.waitSeconds > 0")
+                label(for="verify-email-resend-email", translate="VERIFY_EMAIL_FORM.RESEND_LABEL")
+                input(
+                    type="email"
+                    name="email"
+                    id="verify-email-resend-email"
+                    autocomplete="email"
+                    ng-model="resend.email"
+                    data-type="email"
+                    data-required="true"
+                    placeholder="{{'VERIFY_EMAIL_FORM.RESEND_PLACEHOLDER' | translate}}"
+                )
+                button.btn-big(
+                    type="submit"
+                    ng-disabled="resend.submitting || resend.waitSeconds > 0"
+                    translate="{{verificationInvalid ? 'VERIFY_EMAIL_FORM.NEW_LINK' : 'VERIFY_EMAIL_FORM.RESEND_ACTION'}}"
+                )
+
+        p.resend-message(ng-if="resend.accepted", role="status")
+            span(translate="VERIFY_EMAIL_FORM.RESEND_NEUTRAL")
+        p.resend-error(ng-if="resend.rateLimited", role="alert")
+            span(
+                translate="VERIFY_EMAIL_FORM.RESEND_RATE_LIMITED"
+                translate-values="{seconds: resend.waitSeconds}"
             )
-        fieldset.end
-            button.btn-big(
-                type="submit",
-                class="hidden"
+        p.resend-error(ng-if="resend.connectionError", role="alert")
+            span(translate="VERIFY_EMAIL_FORM.RESEND_CONNECTION_ERROR")
+        p.resend-wait(ng-if="resend.waitSeconds > 0 && !resend.rateLimited")
+            span(
+                translate="VERIFY_EMAIL_FORM.RESEND_WAIT"
+                translate-values="{seconds: resend.waitSeconds}"
             )
+
+    div(ng-show="verificationSuccess", role="status")
+        p
+            strong(translate="VERIFY_EMAIL_FORM.SUCCESS")
+
+    div(ng-show="!waitingForVerification && !verificationInvalid && !verificationSuccess")
+        p
+            strong(translate="VERIFY_EMAIL_FORM.TITLE")
+        p
+            span(translate="VERIFY_EMAIL_FORM.SUBTITLE")
+
+        p(ng-if="verificationRetryError", role="alert")
+            span(translate="VERIFY_EMAIL_FORM.ERROR_NETWORK")
+
+        form.verify-email-token-form
+            fieldset
+                input(
+                    type="hidden"
+                    name="email_token"
+                    ng-model="data.email_token"
+                    data-required="true"
+                    placeholder="{{'VERIFY_EMAIL_FORM.PLACEHOLDER_INPUT_TOKEN' | translate}}"
+                )
+
+                a.ng-submit-form.btn-big(
+                    href=""
+                    title="{{'VERIFY_EMAIL_FORM.ACTION_VERIFY_EMAIL' | translate}}"
+                    translate="VERIFY_EMAIL_FORM.ACTION_VERIFY_EMAIL"
+                )
+            fieldset.end
+                button.btn-big(
+                    type="submit",
+                    class="hidden"
+                )
+
+    div(ng-if="pendingInvitationToken")
+        p(translate="VERIFY_EMAIL_FORM.INVITATION_HINT")
+        a(
+            href=""
+            tg-nav="invitation:token=pendingInvitationToken"
+            translate="VERIFY_EMAIL_FORM.RETURN_TO_INVITATION"
+        )
+
+    p.verification-login(ng-if="!pendingInvitationToken && (waitingForVerification || verificationInvalid)")
+        span(translate="VERIFY_EMAIL_FORM.ALREADY_VERIFIED")
+        | &nbsp;
+        a(href="", tg-nav="login", translate="VERIFY_EMAIL_FORM.LOG_IN")
+
+    a.verify-email-login(
+        ng-if="!pendingInvitationToken && !waitingForVerification && !verificationInvalid"
+        href=""
+        title="{{'VERIFY_EMAIL_FORM.ACTION_LOGIN' | translate}}"
+        tg-nav="login"
+        translate="VERIFY_EMAIL_FORM.ACTION_LOGIN"
+    )

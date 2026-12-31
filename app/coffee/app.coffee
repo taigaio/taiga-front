@@ -471,7 +471,7 @@ configure = ($routeProvider, $locationProvider, $httpProvider, $provide, $tgEven
         {templateUrl: "user/web-notifications.html"})
     $routeProvider.when("/change-email/:email_token",
         {templateUrl: "user/change-email.html"})
-    $routeProvider.when("/verify-email/:email_token",
+    $routeProvider.when("/verify-email/:email_token?",
         {templateUrl: "user/verify-email.html"})
     $routeProvider.when("/cancel-account/:cancel_token",
         {templateUrl: "user/cancel-account.html"})
@@ -604,105 +604,6 @@ configure = ($routeProvider, $locationProvider, $httpProvider, $provide, $tgEven
     $httpProvider.useApplyAsync(true)
 
     $tgEventsProvider.setSessionId(taiga.sessionId)
-
-    # Add next param when user try to access to a secction need auth permissions.
-    authHttpIntercept = ($q, $location, $navUrls, $lightboxService, errorHandlingService, $injector, urls, storage) ->
-        retry = {
-            inProgress: false,
-            promise: null
-        }
-
-        httpResponseError = (response) ->
-            if response.config.url.includes('/auth/refresh')
-                return $q.reject(response)
-
-            if response.status == 0 || (response.status == -1 && !response.config.cancelable)
-                $lightboxService.closeAll()
-
-                errorHandlingService.error()
-            else if response.status == 401 and $location.url().indexOf('/login') == -1
-                return new Promise (resolve, reject) =>
-                    $http = $injector.get('$http')
-
-                    removeUser = () =>
-                        storage.remove("token")
-                        storage.remove("userInfo")
-
-                    refreshTokenReponse = (responseRefresh) =>
-                        storage.set("token", responseRefresh.data.auth_token)
-                        storage.set("refresh", responseRefresh.data.refresh)
-
-                        response.config.headers.Authorization = "Bearer #{responseRefresh.data.auth_token}"
-                        return $http(response.config).then (result) =>
-                            resolve(result)
-
-                    errorToken = () =>
-                        nextUrl = $location.url()
-                        search = $location.search()
-                        storage.remove("refresh")
-                        removeUser()
-
-                        if search.force_next
-                            window.location.href = $navUrls.resolve("login") + '?force_next=' +  search.force_next
-                        else
-                            window.location.href = $navUrls.resolve("login") + '?unauthorized=true&next=' + nextUrl
-
-                    if retry.inProgress
-                        retry.promise
-                            .then (responseRefresh) =>
-                                return refreshTokenReponse(responseRefresh)
-                                .catch (err) =>
-                                    # original request error
-                                    reject(err)
-                            .catch (err) =>
-                                # refresh token error
-                                errorToken()
-                                reject(err)
-                    else
-                        retry.inProgress = true
-
-                        apiUrl = urls.resolve('refresh')
-                        refreshToken = storage.get("refresh")
-
-                        if refreshToken
-                            request = $http.post(apiUrl, {refresh: refreshToken})
-                            retry.promise = request
-
-                            request.then (responseRefresh) =>
-                                retry.inProgress = false
-                                return refreshTokenReponse(responseRefresh)
-                                .catch (err) =>
-                                    # original request error
-                                    reject(err)
-
-                            request.catch (err) =>
-                                retry.inProgress = false
-                                # refresh token error
-                                errorToken()
-                                reject(err)
-
-                        else
-                            window.location.href = $navUrls.resolve("login") + '?force_login'
-
-                            nextUrl = $location.url()
-                            search = $location.search()
-                            removeUser()
-
-                            if search.force_next
-                                window.location.href = $navUrls.resolve("login") + '?force_next=' +  search.force_next
-                            else
-                                window.location.href = $navUrls.resolve("login") + '?unauthorized=true&next=' + nextUrl
-
-                            reject(response)
-
-                            return
-            return $q.reject(response)
-
-        return {
-            responseError: httpResponseError
-        }
-
-    $provide.factory("authHttpIntercept", ["$q", "$location", "$tgNavUrls", "lightboxService", "tgErrorHandlingService", "$injector", "$tgUrls", "$tgStorage", authHttpIntercept])
 
     $httpProvider.interceptors.push("authHttpIntercept")
 

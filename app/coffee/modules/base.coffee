@@ -46,6 +46,7 @@ urls = {
     "verified-email": "/change-email/:token"
     "cancel-account": "/cancel-account/:token"
     "register": "/register"
+    "verify-email": "/verify-email"
     "invitation": "/invitation/:token"
     "create-project": "/project/new"
     "create-project-scrum": "/project/new/scrum"

@@ -11,6 +11,16 @@ debounce = @.taiga.debounce
 
 module = angular.module("taigaAuth", ["taigaResources"])
 
+emailVerificationRequired = (response) ->
+    data = response?.data
+    return data?.status == "email_verification_required" or
+           data?.code == "email_verification_required"
+
+loginEmail = (data) ->
+    return unless data?.type == "normal" and typeof data.username == "string"
+    email = data.username.trim()
+    return email if /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+
 class LoginPage
     @.$inject = [
         'tgCurrentUserService',
@@ -53,10 +63,11 @@ class AuthService extends taiga.Service
                  "$translate",
                  "tgCurrentUserService",
                  "tgThemeService",
-                 "$tgAnalytics"]
+                 "$tgAnalytics",
+                 "$q"]
 
     constructor: (@rootscope, @storage, @model, @rs, @http, @urls, @config, @userpilot, @translate, @currentUserService,
-                  @themeService, @analytics) ->
+                  @themeService, @analytics, @q) ->
         super()
 
         userModel = @.getUser()
@@ -113,6 +124,8 @@ class AuthService extends taiga.Service
         return null
 
     setUser: (user) ->
+        @pendingInvitationToken = null
+        @pendingVerificationEmail = null
         @rootscope.auth = user
         @storage.set("userInfo", user.getAttrs())
         @rootscope.user = user
@@ -148,6 +161,9 @@ class AuthService extends taiga.Service
             return true
         return false
 
+    isEmailVerificationRequired: (response) ->
+        return emailVerificationRequired(response)
+
     ## Http interface
     refresh: () ->
         url = @urls.resolve("user-me")
@@ -170,8 +186,12 @@ class AuthService extends taiga.Service
 
         @.removeToken()
 
-        return @http.post(url, data).then (data, status) =>
-            user = @model.make_model("users", data.data)
+        return @http.post(url, data).then (response) =>
+            if emailVerificationRequired(response)
+                @rootscope.$broadcast("auth:verification-required", data.invitation_token, loginEmail(data))
+                return @q.reject(response)
+
+            user = @model.make_model("users", response.data)
             @.setToken(user.auth_token)
             @.setRefreshToken(user.refresh)
             @.setUser(user)
@@ -179,6 +199,8 @@ class AuthService extends taiga.Service
             return user
 
     logout: ->
+        @pendingInvitationToken = null
+        @pendingVerificationEmail = null
         @.removeToken()
         @.clear()
         @currentUserService.removeUser()
@@ -199,6 +221,10 @@ class AuthService extends taiga.Service
         @.removeToken()
 
         return @http.post(url, data).then (response) =>
+            if emailVerificationRequired(response)
+                @rootscope.$broadcast("auth:verification-required", null, data.email)
+                return @q.reject(response)
+
             user = @model.make_model("users", response.data)
             @.setToken(user.auth_token)
             @.setUser(user)
@@ -223,10 +249,15 @@ class AuthService extends taiga.Service
         @.removeToken()
         return @http.post(url, data)
 
-    changeEmail: (data) ->
+    changeEmail: (data, options) ->
         url = @urls.resolve("users-change-email")
         data = _.clone(data, false)
-        return @http.post(url, data)
+        return @http.post(url, data, null, options)
+
+    resendRegistration: (data) ->
+        url = @urls.resolve("auth-resend-registration")
+        data = _.clone(data, false)
+        return @http.post(url, data, null, {handleNetworkErrorLocally: true})
 
     cancelAccount: (data) ->
         url = @urls.resolve("users-cancel-account")
@@ -242,6 +273,153 @@ class AuthService extends taiga.Service
         return @http.post(url)
 
 module.service("$tgAuth", AuthService)
+
+
+#############################################################################
+## Auth HTTP interceptor
+#############################################################################
+
+AuthHttpIntercept = (
+    $q, $location, $navUrls, $lightboxService, errorHandlingService,
+    $injector, urls, storage, $rootScope
+) ->
+    retry = {
+        inProgress: false,
+        promise: null
+    }
+
+    redirectToEmailVerification = (invitationToken, email) ->
+        target = "/" + _.trimStart($navUrls.resolve("verify-email"), "/")
+        auth = $injector.get('$tgAuth')
+        authenticated = auth.isAuthenticated()
+        if $location.path() == target and !authenticated
+            return
+
+        auth.logout() if authenticated
+        auth.pendingInvitationToken = invitationToken
+        auth.pendingVerificationEmail = email
+        if email
+            stopListening = $rootScope.$on "$locationChangeStart", (event) ->
+                stopListening()
+                # Wait until all navigation guards have run.
+                $rootScope.$evalAsync ->
+                    if event.defaultPrevented or $location.path() != target
+                        auth.pendingVerificationEmail = null
+
+        # Taiga cancels navigation while a lightbox is open.
+        $lightboxService.closeAll()
+        $location.url(target)
+
+    $rootScope.$on "auth:verification-required", (event, invitationToken, email) ->
+        redirectToEmailVerification(invitationToken, email)
+
+    httpResponseError = (response) ->
+        url = response.config?.url || ""
+
+        if emailVerificationRequired(response)
+            login = response.config.data if url == urls.resolve("auth")
+            redirectToEmailVerification(login?.invitation_token, loginEmail(login))
+            return $q.reject(response)
+
+        if url == urls.resolve("refresh")
+            return $q.reject(response)
+
+        if response.status == 0 || (response.status == -1 && !response.config?.cancelable)
+            # Keep the public verification forms visible so the user can retry.
+            unless response.config?.handleNetworkErrorLocally
+                $lightboxService.closeAll()
+                errorHandlingService.error()
+        else if response.status == 401 and $location.url().indexOf('/login') == -1
+            return new Promise (resolve, reject) =>
+                $http = $injector.get('$http')
+
+                removeUser = () =>
+                    storage.remove("token")
+                    storage.remove("userInfo")
+
+                refreshTokenReponse = (responseRefresh) =>
+                    storage.set("token", responseRefresh.data.auth_token)
+                    storage.set("refresh", responseRefresh.data.refresh)
+
+                    response.config.headers.Authorization = "Bearer #{responseRefresh.data.auth_token}"
+                    return $http(response.config).then (result) =>
+                        resolve(result)
+
+                errorToken = () =>
+                    nextUrl = $location.url()
+                    search = $location.search()
+                    storage.remove("refresh")
+                    removeUser()
+
+                    if search.force_next
+                        window.location.href = $navUrls.resolve("login") + '?force_next=' +  search.force_next
+                    else
+                        window.location.href = $navUrls.resolve("login") + '?unauthorized=true&next=' + nextUrl
+
+                if retry.inProgress
+                    retry.promise
+                        .then (responseRefresh) =>
+                            return refreshTokenReponse(responseRefresh)
+                            .catch (err) =>
+                                # original request error
+                                reject(err)
+                        .catch (err) =>
+                            # refresh token error
+                            if emailVerificationRequired(err)
+                                reject(err)
+                                return
+                            errorToken()
+                            reject(err)
+                else
+                    retry.inProgress = true
+
+                    apiUrl = urls.resolve('refresh')
+                    refreshToken = storage.get("refresh")
+
+                    if refreshToken
+                        request = $http.post(apiUrl, {refresh: refreshToken})
+                        retry.promise = request
+
+                        request.then (responseRefresh) =>
+                            retry.inProgress = false
+                            return refreshTokenReponse(responseRefresh)
+                            .catch (err) =>
+                                # original request error
+                                reject(err)
+
+                        request.catch (err) =>
+                            retry.inProgress = false
+                            if emailVerificationRequired(err)
+                                reject(err)
+                                return
+                            # refresh token error
+                            errorToken()
+                            reject(err)
+
+                    else
+                        window.location.href = $navUrls.resolve("login") + '?force_login'
+
+                        nextUrl = $location.url()
+                        search = $location.search()
+                        removeUser()
+
+                        if search.force_next
+                            window.location.href = $navUrls.resolve("login") + '?force_next=' +  search.force_next
+                        else
+                            window.location.href = $navUrls.resolve("login") + '?unauthorized=true&next=' + nextUrl
+
+                        reject(response)
+
+                        return
+        return $q.reject(response)
+
+    return {
+        responseError: httpResponseError
+    }
+
+module.factory("authHttpIntercept", ["$q", "$location", "$tgNavUrls", "lightboxService",
+                                     "tgErrorHandlingService", "$injector", "$tgUrls", "$tgStorage",
+                                     "$rootScope", AuthHttpIntercept])
 
 
 #############################################################################
@@ -301,6 +479,8 @@ LoginDirective = ($auth, $confirm, $location, $config, $routeParams, $navUrls, $
                 $location.url($scope.nextUrl)
 
         onError = (response) ->
+            return if $auth.isEmailVerificationRequired(response)
+
             $confirm.notify("light-error", $translate.instant("LOGIN_FORM.ERROR_AUTH_INCORRECT"))
 
         $scope.onKeyUp = (event) ->
@@ -366,6 +546,8 @@ RegisterDirective = ($auth, $confirm, $location, $navUrls, $config, $routeParams
                 $location.url($scope.nextUrl)
 
         onErrorSubmit = (response) ->
+            return if $auth.isEmailVerificationRequired(response)
+
             if response.data._error_message
                 text = $translate.instant("COMMON.GENERIC_ERROR", {error: response.data._error_message})
                 $confirm.notify("light-error", text)
@@ -537,6 +719,8 @@ InvitationDirective = ($auth, $confirm, $location, $config, $params, $navUrls, $
             $confirm.notify("success", text)
 
         onErrorSubmitLogin = (response) ->
+            return if $auth.isEmailVerificationRequired(response)
+
             $confirm.notify("light-error", response.data._error_message)
 
         submitLogin = debounce 2000, (event) =>
@@ -572,6 +756,8 @@ InvitationDirective = ($auth, $confirm, $location, $config, $params, $navUrls, $
             $confirm.notify("success", text)
 
         onErrorSubmitRegister = (response) ->
+            return if $auth.isEmailVerificationRequired(response)
+
             if response.data._error_message
                 text = $translate.instant("COMMON.GENERIC_ERROR", {error: response.data._error_message})
                 $confirm.notify("light-error", text)
@@ -603,36 +789,122 @@ module.directive("tgInvitation", ["$tgAuth", "$tgConfirm", "$tgLocation", "$tgCo
 ## Verify Email
 #############################################################################
 
-VerifyEmailDirective = ($repo, $model, $auth, $confirm, $location, $params, $navUrls, $translate) ->
-    link = ($scope, $el, $attrs) ->
-        $scope.data = {}
-        $scope.data.email_token = $params.email_token
-        form = $el.find("form").checksley()
+VerifyEmailDirective = ($repo, $auth, $confirm, $location, $params, $navUrls, $translate, $interval) ->
+    getRetryAfter = (response, fallback) ->
+        headers = response?.headers
+        raw = null
+        if typeof headers == "function"
+            raw = headers("Retry-After") or headers("retry-after")
+        else if headers?
+            raw = headers["Retry-After"] or headers["retry-after"]
 
-        onSuccessSubmit = (response) ->
+        seconds = parseInt(raw, 10)
+        if isNaN(seconds) and raw
+            date = Date.parse(raw)
+            seconds = Math.ceil((date - Date.now()) / 1000) if not isNaN(date)
+        if isNaN(seconds) or seconds < 0
+            return fallback
+        return seconds
+
+    link = ($scope, $el, $attrs) ->
+        $scope.pendingInvitationToken = $auth.pendingInvitationToken
+        $scope.waitingForVerification = !$params.email_token
+        # Hand off the address only to this wait view, never to a token link.
+        $scope.pendingEmail = $auth.pendingVerificationEmail if $scope.waitingForVerification
+        $auth.pendingVerificationEmail = null
+        $scope.verificationSuccess = false
+        $scope.verificationInvalid = false
+        $scope.verificationRetryError = false
+        $scope.submitting = false
+        $scope.resend = {
+            email: ""
+            submitting: false
+            accepted: false
+            rateLimited: false
+            connectionError: false
+            waitSeconds: 0
+        }
+        $scope.data = {email_token: $params.email_token} if $params.email_token
+
+        cooldownPromise = null
+        tokenForm = $el.find("form.verify-email-token-form").checksley()
+        resendForm = $el.find("form.resend-registration-form").checksley()
+
+        startCooldown = (seconds) ->
+            return if $scope.$$destroyed
+            $interval.cancel(cooldownPromise) if cooldownPromise
+            $scope.resend.waitSeconds = seconds
+            if seconds == 0
+                $scope.resend.rateLimited = false
+                return
+
+            cooldownPromise = $interval ->
+                $scope.resend.waitSeconds -= 1
+                if $scope.resend.waitSeconds == 0
+                    $scope.resend.rateLimited = false
+                    $scope.resend.accepted = false
+                    cooldownPromise = null
+            , 1000, seconds
+
+        onSuccessSubmit = () ->
+            $scope.submitting = false
+
             if $auth.isAuthenticated()
                 $repo.queryOne("users", $auth.getUser().id).then (data) =>
                     $auth.setUser(data)
                 $location.url($navUrls.resolve("home"))
+                text = $translate.instant("VERIFY_EMAIL_FORM.SUCCESS")
+                $confirm.success(text)
             else
-                $location.url($navUrls.resolve("login"))
-
-            text = $translate.instant("VERIFY_EMAIL_FORM.SUCCESS")
-            $confirm.success(text)
+                $scope.verificationSuccess = true
 
         onErrorSubmit = (response) ->
-            text = $translate.instant("COMMON.GENERIC_ERROR", {error: response.data._error_message})
-
-            $confirm.notify("light-error", text)
+            $scope.submitting = false
+            if response?.status == 400
+                $scope.verificationInvalid = true
+                $scope.verificationRetryError = false
+            else
+                $scope.verificationRetryError = true
 
         submit = ->
-            if not form.validate()
+            return if $scope.waitingForVerification or $scope.submitting
+            if not tokenForm.validate()
                 return
-
-            promise = $auth.changeEmail($scope.data)
+            $scope.verificationRetryError = false
+            $scope.submitting = true
+            promise = $auth.changeEmail({email_token: $params.email_token}, {handleNetworkErrorLocally: true})
             promise.then(onSuccessSubmit, onErrorSubmit)
 
-        $el.on "submit", (event) ->
+        onResendSuccess = (response) ->
+            $scope.resend.submitting = false
+            $scope.resend.connectionError = false
+            $scope.resend.rateLimited = false
+            $scope.resend.accepted = true
+            startCooldown(60)
+
+        onResendError = (response) ->
+            $scope.resend.submitting = false
+            $scope.resend.accepted = false
+            if response?.status == 429
+                $scope.resend.connectionError = false
+                $scope.resend.rateLimited = true
+                startCooldown(getRetryAfter(response, 60))
+            else
+                $scope.resend.rateLimited = false
+                $scope.resend.connectionError = true
+                startCooldown(0)
+
+        $scope.requestResend = ->
+            return if $scope.resend.submitting or $scope.resend.waitSeconds > 0
+            return unless $scope.pendingEmail or resendForm.validate()
+            $scope.resend.submitting = true
+            $scope.resend.accepted = false
+            $scope.resend.rateLimited = false
+            $scope.resend.connectionError = false
+            promise = $auth.resendRegistration({email: $scope.pendingEmail or $scope.resend.email})
+            promise.then(onResendSuccess, onResendError)
+
+        $el.on "submit", "form.verify-email-token-form", (event) ->
             event.preventDefault()
             submit()
 
@@ -640,13 +912,19 @@ VerifyEmailDirective = ($repo, $model, $auth, $confirm, $location, $params, $nav
             event.preventDefault()
             submit()
 
+        $el.on "submit", "form.resend-registration-form", (event) ->
+            event.preventDefault()
+            $scope.requestResend()
+
         $scope.$on "$destroy", ->
+            $interval.cancel(cooldownPromise) if cooldownPromise
             $el.off()
 
     return {link:link}
 
-module.directive("tgVerifyEmail", ["$tgRepo", "$tgModel", "$tgAuth", "$tgConfirm", "$tgLocation",
-                                   "$routeParams", "$tgNavUrls", "$translate", VerifyEmailDirective])
+module.directive("tgVerifyEmail", ["$tgRepo", "$tgAuth", "$tgConfirm", "$tgLocation",
+                                   "$routeParams", "$tgNavUrls", "$translate", "$interval",
+                                   VerifyEmailDirective])
 
 
 #############################################################################
@@ -671,6 +949,7 @@ ChangeEmailDirective = ($repo, $model, $auth, $confirm, $location, $params, $nav
             $confirm.success(text)
 
         onErrorSubmit = (response) ->
+            return unless response.data
             text = $translate.instant("COMMON.GENERIC_ERROR", {error: response.data._error_message})
 
             $confirm.notify("light-error", text)
